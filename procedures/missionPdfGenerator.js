@@ -53,15 +53,39 @@ export const missionPdfGenerator = async (mission, isSatelite, icon, color, isLe
         return bestDate ? moment(bestDate).format('DD/MM/YYYY HH:mm') : '-';
     };
 
-    const unitsHtml = (mission.unitsWithRoutes || []).map(u => `
-        <tr>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500;">${u.alias || u.name}</td>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${getUnitStatusText(u.status)}</td>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${getUnitDate(u)}</td>
-        </tr>
-    `).join('') || '<tr><td colspan="3" style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: center; color: #6b7280;">Sin unidades asignadas</td></tr>';
+    const getDeviceName = (deviceId) => {
+        if (!deviceId) return null;
+        const allUnits = mission.unitsWithRoutes || mission.devices || [];
+        const found = allUnits.find(u => String(u.id || u.device_id || u.id_device) === String(deviceId));
+        return found ? (found.alias || found.name) : null;
+    };
 
-    const formatLogDescription = (desc) => {
+    const unitsHtml = (mission.unitsWithRoutes || []).map(u => {
+        const isRejected = (u.status || '').toUpperCase() === 'REJECTED';
+        const rejectReason = u.reject_reason || null;
+        const isTimeout = rejectReason && (
+            rejectReason.toLowerCase().includes('tiempo de respuesta') || 
+            rejectReason.toLowerCase().includes('agotó') || 
+            rejectReason.toLowerCase().includes('agoto')
+        );
+
+        return `
+        <tr>
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500; vertical-align: top;">${u.alias || u.name}</td>
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; vertical-align: top;">
+                <span style="font-weight: 600; color: ${isRejected ? '#b91c1c' : '#1e293b'};">${getUnitStatusText(u.status)}</span>
+                ${rejectReason ? `
+                    <div style="margin-top: 4px; font-size: 11px; color: ${isTimeout ? '#92400e' : '#991b1b'}; background: ${isTimeout ? '#fffbeb' : '#fef2f2'}; border: 1px solid ${isTimeout ? '#fde68a' : '#fecaca'}; border-radius: 4px; padding: 2px 6px; display: inline-block;">
+                        <strong>Motivo:</strong> ${rejectReason}
+                    </div>
+                ` : ''}
+            </td>
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; vertical-align: top;">${getUnitDate(u)}</td>
+        </tr>
+    `;
+    }).join('') || '<tr><td colspan="3" style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: center; color: #6b7280;">Sin unidades asignadas</td></tr>';
+
+    const formatLogDescription = (desc, log = {}) => {
         let parsed = desc;
         if (typeof desc === 'string') {
             try {
@@ -73,13 +97,66 @@ export const missionPdfGenerator = async (mission, isSatelite, icon, color, isLe
         if (typeof parsed !== 'object' || parsed === null) {
             return String(desc || '-');
         }
-        let text = parsed.action || parsed.state || parsed.message || '-';
-        if (parsed.officer) {
-            text += ` - Oficial: ${parsed.officer}`;
-        }
-        return text;
-    };
 
+        let mainAction = parsed.action || parsed.state || parsed.message || '-';
+        let officer = parsed.officer || null;
+        const unitName = parsed.unit || parsed.unitName || (parsed.deviceId ? getDeviceName(parsed.deviceId) : null);
+
+        let details = mainAction;
+        if (officer) {
+            details += ` - Oficial: ${officer}`;
+        }
+        if (unitName && !mainAction.includes(unitName)) {
+            details += ` - Unidad: ${unitName}`;
+        }
+
+        // Look for reject / timeout reason
+        let reason = parsed.reason || parsed.motivo || parsed.reject_reason || null;
+        if (!reason && (log.type === 'REJECTED' || log.type === 'ALERT')) {
+            const devId = parsed.deviceId || parsed.id_device || parsed.device_id;
+            const allUnits = mission.unitsWithRoutes || mission.devices || [];
+            if (devId) {
+                const found = allUnits.find(u => String(u.id || u.device_id || u.id_device) === String(devId));
+                if (found && found.reject_reason) reason = found.reject_reason;
+            }
+            if (!reason) {
+                const anyRejected = allUnits.find(u => u.reject_reason);
+                if (anyRejected) reason = anyRejected.reject_reason;
+            }
+        }
+
+        let reasonBox = '';
+        if (reason) {
+            const isTimeout = reason.toLowerCase().includes('tiempo de respuesta') || 
+                              reason.toLowerCase().includes('agotó') || 
+                              reason.toLowerCase().includes('agoto');
+            const title = isTimeout ? 'DEVOLUCIÓN AUTOMÁTICA AL C4' : 'MOTIVO DEL RECHAZO / DEVOLUCIÓN';
+            const bg = isTimeout ? '#fffbeb' : '#fef2f2';
+            const border = isTimeout ? '#fde68a' : '#fecaca';
+            const color = isTimeout ? '#92400e' : '#991b1b';
+            const iconSvg = isTimeout
+                ? `<svg style="width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; display: inline-block;" fill="none" stroke="${color}" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>`
+                : `<svg style="width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; display: inline-block;" fill="${color}" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0118 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path></svg>`;
+
+            reasonBox = `
+                <div style="margin-top: 6px; padding: 6px 10px; background-color: ${bg}; border: 1px solid ${border}; border-radius: 6px; color: ${color}; font-size: 11px; line-height: 1.4;">
+                    <div style="font-weight: 700; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; margin-bottom: 2px;">
+                        ${iconSvg}<span>${title}:</span>
+                    </div>
+                    <div style="font-weight: 600; font-size: 12px; padding-left: 16px;">
+                        ${reason}
+                    </div>
+                </div>
+            `;
+        }
+
+        return `
+            <div>
+                <div>${details}</div>
+                ${reasonBox}
+            </div>
+        `;
+    };
 
     const getLogTypeInfo = (type) => {
         switch (type) {
@@ -90,20 +167,21 @@ export const missionPdfGenerator = async (mission, isSatelite, icon, color, isLe
             case 'ARRIVED': return { text: 'EN LUGAR', color: '#f96d16ff' };
             case 'FINISHED': return { text: 'FINALIZADA', color: '#000000' };
             case 'ASSIGN': return { text: 'ASIGNADO', color: '#06b6d4' };
+            case 'ALERT': return { text: 'ALERT', color: '#64748b' };
             default: return { text: type, color: '#6b7280' };
         }
     };
 
     const logsHtml = (mission.logs || []).map(log => `
         <tr>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #4b5563;">${moment(log.date).format('DD/MM/YYYY HH:mm:ss')}</td>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: bold; color: #1f2937;">
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #4b5563; vertical-align: top;">${moment(log.date).format('DD/MM/YYYY HH:mm:ss')}</td>
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: bold; color: #1f2937; vertical-align: top;">
                 <div style="display: flex; align-items: center; gap: 8px;">
-                    <span style="display: inline-block; width: 10px; height: 10px; border-radius: 50%; background-color: ${getLogTypeInfo(log.type).color};"></span>
+                    <span style="display: inline-block; width: 10px; height: 10px; border-radius: 50%; background-color: ${getLogTypeInfo(log.type).color}; shrink: 0;"></span>
                     <span>${getLogTypeInfo(log.type).text}</span>
                 </div>
             </td>
-            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #4b5563;">${formatLogDescription(log.description)}</td>
+            <td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #4b5563; vertical-align: top;">${formatLogDescription(log.description, log)}</td>
         </tr>
     `).join('') || '<tr><td colspan="3" style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: center; color: #6b7280;">Sin registros en bitácora</td></tr>';
 
@@ -307,7 +385,14 @@ export const missionPdfGenerator = async (mission, isSatelite, icon, color, isLe
             <div class="flex justify-between items-start mb-8">
                 <div>
                     <h2 class="text-xl font-bold text-[#1e293b] uppercase tracking-tight mb-3">${mission.delito || mission.nombre_delito || 'REPORTE DE MISIÓN'}</h2>
-                    <span class="px-3 py-1 rounded border text-[11px] font-bold uppercase ${prioClasses}">PRIORIDAD ${mission.prioridad || 'NORMAL'}</span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-3 py-1 rounded border text-[11px] font-bold uppercase ${prioClasses}">PRIORIDAD ${mission.prioridad || 'NORMAL'}</span>
+                        ${(mission.dispatch_status === 'RECHAZADA' || mission.status === 'RECHAZADA') ? `
+                            <span class="px-3 py-1 rounded border border-rose-300 bg-rose-50 text-rose-700 text-[11px] font-bold uppercase">
+                                RECHAZADA / DEVUELTA AL C4
+                            </span>
+                        ` : ''}
+                    </div>
                 </div>
                 <div>
                     <div class="bg-[#f8fafc] px-4 py-2 rounded-lg border border-slate-200 shadow-sm">
